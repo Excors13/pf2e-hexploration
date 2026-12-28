@@ -1,0 +1,15 @@
+{
+  "id": "pf2e-hexploration",
+  "title": "PF2E Hexploration",
+  "description": "Планирование путешествий по гексам и расчёт ходового времени на сценах Pathfinder 2e.",
+  "version": "1.0.0",
+  "authors": [{"name": "Excors13"}],
+  "compatibility": {"minimum": "14", "verified": "14"},
+  "relationships": {"systems": [{"id":"pf2e","type":"system"}]},
+  "esmodules": ["scripts/main.js"],
+  "styles": ["hexploration.css"],
+  "readme": "README.md",
+  "url": "https://github.com/Excors13/pf2e-hexploration",
+  "manifest": "https://github.com/Excors13/pf2e-hexploration/releases/latest/download/module.json",
+  "download": "https://github.com/Excors13/pf2e-hexploration/releases/download/v1.0.0/pf2e-hexploration.zip"
+}
