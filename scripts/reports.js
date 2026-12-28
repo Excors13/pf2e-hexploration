@@ -4,7 +4,12 @@ import {actualState,enabled,localData,lookup,notify,readMap,readTrip,uid,updateP
 import {bind,button,dialog,esc,note,num} from "./forms.js";
 import {summary} from "./editor.js";
 
-const queues=new WeakMap();
+const queues=new WeakMap(), journeys=new WeakMap();
+function enqueue(doc,run){
+  const task=(queues.get(doc)||Promise.resolve()).then(run).catch(error);
+  queues.set(doc,task);
+  return task;
+}
 export const pathFor=(doc,grid,positions)=>routeOf(grid,positions.filter(Boolean).map(p=>doc.getCenterPoint(p)));
 const gridFor=scene=>canvas.scene===scene?canvas.grid:scene.grid;
 const position=({x,y})=>({x,y});
@@ -13,30 +18,56 @@ const details=t=>span(t)+" · в пути "+hours(t.walkingMinutes);
 export function movement(doc,m,op,user,skip){
   if(!game.user.isGM||game.users.activeGM?.id!==game.user.id||!enabled(doc.parent)||op?.hexplorationSkip||
       !["dragging","keyboard"].includes(m.method)||!doc.actor)return;
-  const path=pathFor(doc,gridFor(doc.parent),[m.origin,...(m.passed?.waypoints||[]),m.destination]);
-  if(path.length<2)return;
-  const run=async()=>{
-    if(skip)return updateTrip(doc,{state:null,last:null});
-    await record(doc,path,position(m.origin),position(m.destination),user?.name||doc.name);
-  };
-  queues.set(doc,(queues.get(doc)||Promise.resolve()).then(run).catch(error));
-  return queues.get(doc);
+  const passed=m.passed?.waypoints||[], pending=!!m.pending?.waypoints?.length;
+  const end=position(pending&&passed.length?passed.at(-1):m.destination);
+  const path=pathFor(doc,gridFor(doc.parent),[m.origin,...passed,end]);
+  const tag=op?.hexplorationRoute;
+  return enqueue(doc,async()=>{
+    const prev=journeys.get(doc);
+    // Merge only linked operations from this user. Do not group unrelated
+    // moves by timing or by combat movement history.
+    const linked=prev&&prev.user===user?.id&&prev.path.at(-1)===path[0]&&
+      (!prev.message||readTrip(doc).last===prev.id)&&(
+        (prev.moveId&&(m.chain?.includes(prev.moveId)||prev.moveId===m.id))||
+        (tag&&tag===prev.tag)||(prev.waiting&&m.subpathId&&m.subpathId===prev.subpath));
+    if(prev?.waiting&&!linked)await record(doc,prev);
+    if(skip||linked&&prev.skip){
+      journeys.set(doc,{skip:true,user:user?.id,path,moveId:m.id,tag});
+      return updateTrip(doc,{state:null,last:null});
+    }
+    if(path.length<2&&!linked&&!pending)return;
+    const j=linked?prev:{id:uid(),user:user?.id,who:user?.name||doc.name,start:position(m.origin),
+      trip:readTrip(doc),path:[path[0]]};
+    j.path.push(...path.slice(1));
+    Object.assign(j,{moveId:m.id,tag:tag||j.tag,subpath:m.subpathId,end,waiting:pending});
+    journeys.set(doc,j);
+    if(!pending)return record(doc,j);
+    // Interrupted moves finish without a final moveToken. Count only the
+    // section that was actually traversed, never the remaining waypoints.
+    const flush=()=>enqueue(doc,()=>{
+      if(journeys.get(doc)===j&&j.waiting&&j.moveId===m.id)return record(doc,j);
+    });
+    if(m.finished?.then)m.finished.then(flush,flush);
+    else setTimeout(flush,800);
+  });
 }
 
-async function record(doc,path,start,end,who){
-  const scene=doc.parent,grid=gridFor(scene),trip=readTrip(doc);
+async function record(doc,j){
+  j.waiting=false;
+  const {path,start,end,who,trip,id}=j;
+  if(path.length<2||!enabled(doc.parent))return;
+  const scene=doc.parent,grid=gridFor(scene);
   const move=pace(doc.actor,trip.profile,lookup),data=readMap(scene);
-  const before=actualState(doc,trip);
+  const before=j.before??=actualState(doc,trip);
   const result=calculate(grid,data,path,move,before);
   if(result.status!=="ok"){
     await updateTrip(doc,{state:null,last:null});
     notify(doc.name+" · "+summary(result)+". Проверьте путь. Токен оставлен на месте назначения.","warn");return;
   }
   const estimate=calculate(grid,readMap(scene,false),path,move,trip.state||{});
-  const id=uid();
   // Keep the detailed breakdown out of scene, token and chat data.
   const report={scene:scene.id,token:doc.id,who,name:doc.name,move,start,end,
-    before,visibleBefore:trip.state||{},path,steps:result.steps,activities:result.activities,
+    before,visibleBefore:trip.state||{},path:[...path],steps:result.steps,activities:result.activities,
     publicCosts:estimate.steps.map(s=>s.activities),
     expected:estimate.activities,miles:result.miles};
   await writeLocal(db=>{
@@ -46,8 +77,10 @@ async function record(doc,path,start,end,who){
   });
   await updateTrip(doc,{state:result.stop,last:id});
   const Message=globalThis.CONFIG?.ChatMessage?.documentClass??globalThis.ChatMessage;
-  await Message.create({speaker:{alias:"PF2E Hexploration"},whisper:[game.user.id],
-    flags:{[ID]:{report:id}},content:'<div class="hx-report-slot">Переход · '+esc(doc.name)+' · '+esc(summary(estimate))+'</div>'});
+  const content='<div class="hx-report-slot">Переход · '+esc(doc.name)+' · '+esc(summary(estimate))+'</div>';
+  if(j.message)return j.message.update({content});
+  j.message=await Message.create({speaker:{alias:"PF2E Hexploration"},whisper:[game.user.id],
+    flags:{[ID]:{report:id}},content});
 }
 
 function adjust(id,r,doc,refresh){

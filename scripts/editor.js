@@ -72,7 +72,10 @@ export class Panel {
     listen(window,"pointerdown",e=>this.down(e));
     listen(window,"pointermove",e=>this.move(e));
     listen(window,"pointerup",e=>this.up(e));
-    listen(window,"pointercancel",()=>{this.drag=null;this.moving=null});
+    const cancel=()=>{this.endPan();this.drag=null;this.moving=null};
+    listen(window,"pointercancel",cancel);
+    listen(window,"blur",cancel);
+    listen(this.board,"lostpointercapture",e=>{if(this.panGesture?.id===e.pointerId)this.endPan()});
     listen(window,"contextmenu",e=>{if(e.target===this.board&&this.tool){e.preventDefault();e.stopImmediatePropagation()}});
     listen(window,"dblclick",e=>{if(e.target===this.board&&this.tool){e.preventDefault();e.stopImmediatePropagation();if(this.water)this.finish()}});
     listen(window,"keydown",e=>{
@@ -134,9 +137,9 @@ export class Panel {
   select(id){
     if(this.points.length&&this.tool!==id&&!confirm("Сбросить незавершённую линию?"))return;
     if(this.tool!==id)this.points=[];
-    this.anchor=null;this.tool=id;this.stops=[];this.drag=null;
+    this.endPan();this.anchor=null;this.tool=id;this.stops=[];this.drag=null;
     for(const b of this.ui.querySelectorAll(".hx-buttons button"))b.setAttribute("aria-pressed",String(b.dataset.hx===id));
-    this.$("[data-info]").textContent=hints[id];
+    this.$("[data-info]").textContent=hints[id]+" Зажмите ПКМ и тяните карту.";
     this.$("[data-route]").replaceChildren();
     if(game.user.isGM){
       this.$("[data-zone]").hidden=id!=="zone";
@@ -155,6 +158,7 @@ export class Panel {
   }
   close(force=false){
     if(!force&&(this.dirty||this.points.length)&&!confirm("Закрыть без сохранения разметки?"))return;
+    this.endPan();
     this.abort.abort();cancelAnimationFrame(this.frame);this.overlay.remove();this.ui.remove();this.onClose();
   }
   pos(e){return xy(canvas.canvasCoordinatesFromClient({x:e.clientX,y:e.clientY}))}
@@ -162,7 +166,30 @@ export class Panel {
   down(e){
     if(!this.tool||e.target!==this.board||![0,2].includes(e.button)||!e.isPrimary||document.querySelector("dialog[open]"))return;
     e.preventDefault();e.stopImmediatePropagation();
-    const p=this.pos(e),id=cell(this.grid,asPoint(p)),right=e.button===2;
+    if(e.button===2){
+      // Wait until release before applying a potentially destructive right click.
+      this.panGesture={id:e.pointerId,x:e.clientX,y:e.clientY,point:this.pos(e),moved:false};
+      this.board.setPointerCapture(e.pointerId);
+      return;
+    }
+    this.applyClick(e,this.pos(e));
+  }
+  endPan(){
+    const g=this.panGesture;
+    this.panGesture=null;
+    if(g&&this.board.hasPointerCapture(g.id))this.board.releasePointerCapture(g.id);
+  }
+  pan(e){
+    const g=this.panGesture;
+    e.preventDefault();e.stopImmediatePropagation();
+    if(!g.moved&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<5)return;
+    g.moved=true;
+    const [x,y]=this.pos(e),pivot=canvas.stage.pivot;
+    canvas.pan({x:pivot.x+(g.point[0]-x),y:pivot.y+(g.point[1]-y)});
+    this.schedule();
+  }
+  applyClick(e,p){
+    const id=cell(this.grid,asPoint(p)),right=e.button===2;
     if(!this.valid(id))return;
     if(this.tool==="plan"){
       if(right){if(this.stops.length>1)this.stops.pop()}
@@ -218,6 +245,10 @@ export class Panel {
     this.remember();for(const k of found)this.d.tiles[k]=this.kind;
   }
   move(e){
+    if(this.panGesture?.id===e.pointerId){
+      if(!(e.buttons&2)){this.endPan();return}
+      this.pan(e);return;
+    }
     if(this.moving){
       this.ui.style.left=Math.max(0,Math.min(innerWidth-this.ui.offsetWidth,e.clientX+this.moving[0]))+"px";
       this.ui.style.top=Math.max(0,Math.min(innerHeight-48,e.clientY+this.moving[1]))+"px";return;
@@ -235,6 +266,12 @@ export class Panel {
     this.schedule();
   }
   up(e){
+    if(this.panGesture?.id===e.pointerId){
+      const g=this.panGesture;
+      this.pan(e);this.endPan();
+      if(!g.moved&&e.button===2)this.applyClick(e,g.point);
+      return;
+    }
     this.moving=null;
     if(!this.drag||this.drag.id!==e.pointerId)return;
     e.stopImmediatePropagation();

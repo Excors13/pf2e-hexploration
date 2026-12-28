@@ -1,10 +1,11 @@
-import {ID,hexagonal,hours} from "./core.js";
-import {enabled,notify,registerSettings,safely} from "./store.js";
+import {ID,cell,hexagonal,hours,routeOf} from "./core.js";
+import {enabled,notify,registerSettings,safely,uid} from "./store.js";
 import {sceneSettings} from "./forms.js";
 import {Panel,estimate,summary} from "./editor.js";
 import {movement,pathFor,renderReport} from "./reports.js";
 
-let panel,tip,drag,frame,alt=false;
+let panel,tip,drag,frame,releaseCheck,ctrlSession,submitted,alt=false;
+const ctrlTag=()=>ctrlSession??=uid();
 const ignored=new Set();
 function toggle(){
   if(panel)return panel.close();
@@ -48,9 +49,9 @@ function visibility(){
   }
 }
 Hooks.on("renderSceneControls",visibility);
-Hooks.on("canvasPan",()=>panel?.schedule());
+Hooks.on("canvasPan",()=>{panel?.schedule();if(drag)schedule()});
 Hooks.on("canvasReady",()=>{clear();visibility()});
-Hooks.on("canvasTearDown",()=>{panel?.close(true);clear();ignored.clear()});
+Hooks.on("canvasTearDown",()=>{panel?.close(true);submitted=ctrlSession=null;clear();ignored.clear()});
 Hooks.on("updateScene",scene=>{
   if(scene!==canvas.scene)return;
   visibility();
@@ -58,20 +59,42 @@ Hooks.on("updateScene",scene=>{
   else if(panel&&!game.user.isGM){panel.close(true);toggle()}
 });
 
-// Use the local user's ruler path, including intermediate waypoints. If the
-// ruler is off, take the moving preview clone or the translated mouse point.
+// The standalone Ctrl ruler uses scene points. Token paths, in contrast,
+// contain token positions which need to be converted to centres.
+const owned=t=>t?.document?.actor&&(t.document.isOwner||t.isOwner);
+const rulerPath=()=>canvas.controls?.ruler?.path||[];
+const planned=t=>t?._plannedMovement?.[game.user.id]?.foundPath;
+function start(token,p,x,y,ctrl){
+  const {x:tx,y:ty}=token.document;
+  submitted=null;
+  clear();
+  drag={token,origin:{x:tx,y:ty},dx:tx-p.x,dy:ty-p.y,x,y,ctrl:ctrl?ctrlTag():null};
+}
 function clear(){
+  clearTimeout(releaseCheck);
   cancelAnimationFrame(frame);frame=null;drag=null;tip?.remove();tip=null;
+}
+function checkRelease(){
+  if(!drag?.released)return;
+  if(!canvas.ready||(!rulerPath().length&&!planned(drag.token)?.length)){clear();return}
+  releaseCheck=setTimeout(checkRelease,120);
 }
 function preview(){
   frame=null;
-  if(!drag||!enabled(canvas.scene))return;
+  if(!drag||!canvas.ready||!enabled(canvas.scene)){clear();return}
   const {token,origin,x,y,dx,dy}=drag,doc=token.document;
   try{
-    const path=token._plannedMovement?.[game.user.id]?.foundPath;
+    const ruler=rulerPath(),path=planned(token);
+    if(drag.released){
+      clearTimeout(releaseCheck);checkRelease();
+      if(!drag)return;
+    }
     const dest=canvas.canvasCoordinatesFromClient({x,y});
     const points=path?.length?path:[drag.clone||{x:dest.x+dx,y:dest.y+dy}];
-    const ids=pathFor(doc,canvas.grid,[origin,...points]);
+    const ids=ruler.length?routeOf(canvas.grid,ruler):pathFor(doc,canvas.grid,[origin,...points]);
+    if(drag.ctrl&&(ruler.length||path?.length)&&!submitted?.started){
+      submitted={doc,tag:drag.ctrl,ids};
+    }
     const key=ids.join("|");
     if(ids.length<2){tip?.remove();tip=null;drag.key=null;return}
     if(!tip){
@@ -91,34 +114,81 @@ function preview(){
 }
 function schedule(){if(!frame)frame=requestAnimationFrame(preview)}
 window.addEventListener("pointerdown",e=>{
-  if(e.button!==0||!canvas.ready||panel?.tool||!enabled(canvas.scene)||canvas.activeLayer!==canvas.tokens)return;
+  if(!canvas.ready||panel?.tool||!enabled(canvas.scene)||canvas.activeLayer!==canvas.tokens)return;
   if(e.target!==(document.getElementById("board")??canvas.app?.canvas))return;
+  if(drag?.ctrl&&(rulerPath().length||planned(drag.token)?.length)){
+    drag.x=e.clientX;drag.y=e.clientY;schedule();return;
+  }
+  if(e.button!==0)return;
+  if(!e.ctrlKey)ctrlSession=null;
   const p=canvas.canvasCoordinatesFromClient({x:e.clientX,y:e.clientY});
-  const token=canvas.tokens.hover||canvas.tokens.controlled.find(t=>t.bounds?.contains(p.x,p.y));
-  if(!token?.document?.actor||!(token.document.isOwner||token.isOwner))return;
-  const {x,y}=token.document;
-  clear();drag={token,origin:{x,y},dx:x-p.x,dy:y-p.y,x:e.clientX,y:e.clientY};
+  const selected=canvas.tokens.controlled.filter(owned);
+  const hit=canvas.tokens.hover||selected.find(t=>t.bounds?.contains(p.x,p.y));
+  const token=owned(hit)?hit:e.ctrlKey&&(
+    canvas.tokens.placeables?.find(t=>owned(t)&&cell(canvas.grid,t.document.getCenterPoint())===cell(canvas.grid,p))||
+    selected[0]);
+  if(token)start(token,p,e.clientX,e.clientY,e.ctrlKey);
 },true);
 window.addEventListener("pointermove",e=>{
-  if(!drag)return;
+  if(!drag){
+    if(!canvas.ready||panel?.tool||!enabled(canvas.scene)||!rulerPath().length)return;
+    const p=rulerPath()[0],selected=canvas.tokens.controlled.filter(owned);
+    const token=selected.find(t=>cell(canvas.grid,t.document.getCenterPoint())===cell(canvas.grid,p))||selected[0];
+    if(!token)return;
+    start(token,p,e.clientX,e.clientY,true);
+  }
+  if(e.ctrlKey)drag.ctrl??=ctrlTag();
   drag.x=e.clientX;drag.y=e.clientY;schedule();
 },true);
 Hooks.on("refreshToken",t=>{
+  if(!drag&&canvas.ready&&!panel?.tool&&enabled(canvas.scene)&&owned(t)&&planned(t)?.length&&!t._original){
+    const pos=canvas.clientCoordinatesFromCanvas(t.document.getCenterPoint(planned(t).at(-1)));
+    start(t,t.document.getCenterPoint(),pos.x,pos.y,true);
+    drag.released=true;
+  }
   if(!drag)return;
   if(t._original===drag.token){drag.clone={x:t.document.x,y:t.document.y};schedule()}
   else if(t===drag.token)schedule();
 });
 window.addEventListener("pointerup",e=>{
-  if(e.button!==0)return;
-  if(drag&&e.altKey&&game.user.isGM){
+  if(!drag)return;
+  if(e.button!==0){schedule();return}
+  if(e.altKey&&game.user.isGM){
     const doc=drag.token.document;ignored.add(doc);setTimeout(()=>ignored.delete(doc),800);
   }
-  clear();
+  if((e.ctrlKey||drag.ctrl)&&!e.altKey){
+    drag.ctrl??=ctrlTag();drag.released=true;schedule();
+  }else clear();
 },true);
-window.addEventListener("pointercancel",clear,true);
-window.addEventListener("blur",()=>{alt=false;clear()});
-window.addEventListener("keydown",e=>{alt=e.altKey;if(e.key==="Escape")clear()},true);
-window.addEventListener("keyup",e=>alt=e.altKey,true);
+window.addEventListener("pointercancel",()=>{submitted=ctrlSession=null;clear()},true);
+window.addEventListener("blur",()=>{alt=false;submitted=ctrlSession=null;clear()});
+window.addEventListener("keydown",e=>{
+  alt=e.altKey;
+  if(e.key==="Escape"){submitted=ctrlSession=null;clear()}
+  else if(drag){
+    if(e.ctrlKey)drag.ctrl??=ctrlTag();
+    schedule();
+  }
+},true);
+window.addEventListener("keyup",e=>{alt=e.altKey;if(!e.ctrlKey)ctrlSession=null;if(drag)schedule()},true);
+// A Ctrl gesture may be submitted as several separate database operations.
+// Tag the options, never the token data or the read-only movement itself.
+Hooks.on("preMoveToken",(doc,m,op)=>{
+  if(m.method!=="dragging"||!enabled(doc.parent)||!Object.isExtensible(op))return;
+  let tag=drag?.token.document===doc?drag.ctrl:ctrlSession;
+  // Later waypoints can be dispatched after Ctrl and the ruler have gone.
+  // Accept only the next contiguous part of this exact token's planned path.
+  if(submitted?.doc===doc&&m.origin&&m.destination){
+    const ids=pathFor(doc,canvas.grid,[m.origin,...(m.passed?.waypoints||[]),m.destination]);
+    if(ids.every((v,i)=>submitted.ids[i]===v)){
+      tag=submitted.tag;
+      submitted.started=true;
+      submitted.ids=submitted.ids.slice(ids.length-1);
+      if(submitted.ids.length<2)submitted=null;
+    }else submitted=null;
+  }
+  if(tag)op.hexplorationRoute=tag;
+});
 Hooks.on("moveToken",safely((doc,m,op,user)=>{
   const skip=user?.id===game.user.id&&game.user.isGM&&(ignored.delete(doc)||alt);
   return movement(doc,m,op,user,skip);
