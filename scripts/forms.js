@@ -1,5 +1,5 @@
-import {defaults,validate,ID,field,banks,modes,roster,pace,limit,tired,cell,speedOf} from "./core.js";
-import {uid,lookup,readTrip,actualState,updateTrip,draftFor,saveMap,exportMap,importMap,notify,safely,localData,writeLocal} from "./store.js";
+import {defaults,validate,ID,field,banks,modes,roster,pace,cell,speedOf} from "./core.js";
+import {uid,lookup,readTrip,actualState,updateTrip,draftFor,saveMap,exportMap,importMap,notify,safely} from "./store.js";
 
 export const esc=x=>String(x??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
 export const opt=(items,current)=>items.map(([v,label])=>`<option value="${esc(v)}" ${String(v)===String(current)?"selected":""}>${esc(label)}</option>`).join("");
@@ -142,7 +142,7 @@ export function party(doc){
   const isGM=game.user.isGM,trip=readTrip(doc),p=trip.profile||{},all=roster(doc.actor,{},lookup);
   const extras=game.actors.filter(a=>["character","npc"].includes(a.type)&&!all.some(b=>b.id===a.id)&&a.visible!==false);
   const members=roster(doc.actor,p,lookup);
-  const days=isGM?localData().march||{}:{};
+
   const title="Отряд · "+doc.name;
   if(!isGM){
     const m=pace(doc.actor,p,lookup);
@@ -159,30 +159,15 @@ export function party(doc){
     note("Для повозки, судна и своего режима укажите скорость. Ручное значение заменяет скорость всего отряда.")+
     '<h3>Участники</h3>'+all.map(a=>check("a"+a.id,a.name+" · "+speedOf(a)+" фут.",!p.exclude?.includes(a.id))).join("")+
     '<details><summary>Спутники</summary>'+extras.map(a=>check("a"+a.id,a.name,p.extra?.includes(a.id))).join("")+'</details>'+
-    '<h3>Форсированный марш</h3>'+check("forced","Удлинить ходовой день",p.forced)+
-    note("Только путешествие. Подтверждайте каждый день марша вручную. Счётчик общий для персонажа на всех сценах.")+
-    members.map(a=>row(esc(a.name),tired(a)?"Утомление":(days[a.id]||0)+" / "+limit(a)+" дн.")).join("")+
-    row(button("day","Учесть день марша"),button("reset","День отдыха")),
+    note("Выбор транспорта для отдельных героев и форсированный марш доступны по Shift + V. Сохранение общих настроек сбросит персональный выбор транспорта.") ,
     async fd=>{
-      const profile={mode:fd.get("mode"),speed:+fd.get("speed"),mount:fd.get("mount"),upstream:+fd.get("upstream"),forced:fd.has("forced"),
+      const profile={mode:fd.get("mode"),speed:+fd.get("speed"),mount:fd.get("mount"),upstream:+fd.get("upstream"),forced:!!p.forced,
         exclude:all.filter(a=>!fd.has("a"+a.id)).map(a=>a.id),extra:extras.filter(a=>fd.has("a"+a.id)).map(a=>a.id)};
       const team=roster(doc.actor,profile,lookup);
       if(!team.length)throw Error("Выберите участников");
-      if(profile.forced&&team.some(tired))throw Error("В отряде есть утомлённые участники");
       if(!profile.speed&&["wagon","boat","custom"].includes(profile.mode))throw Error("Укажите скорость транспорта");
       if(!profile.speed&&profile.mode==="mount"&&!profile.mount)throw Error("Выберите животное или задайте скорость");
       profile.fallback=pace(doc.actor,profile,lookup).speed;
-      await updateTrip(doc,{profile});notify("Параметры отряда сохранены");
+      await updateTrip(doc,{profile,exertion:null});notify("Параметры отряда сохранены");
     });
-  async function count(reset){
-    if(!reset&&(!p.forced||members.some(tired)))throw Error("Сначала сохраните режим марша. Утомлённые персонажи идти маршем не могут.");
-    if(!confirm((reset?"Обнулить дни марша после отдыха":"Учесть один день марша")+" для сохранённого состава отряда?"))return;
-    await writeLocal(db=>{db.march??={};for(const a of members)db.march[a.id]=reset?0:(db.march[a.id]||0)+1});
-    const excess=members.filter(a=>localData().march[a.id]>limit(a));
-    if(excess.length&&confirm("Лимит превышен. Наложить Утомление на "+excess.map(a=>a.name).join(", ")+"?"))
-      for(const a of excess)if(!tired(a))await a.increaseCondition("fatigued");
-    if(reset||excess.length)await updateTrip(doc,{profile:{...p,forced:false}});
-    dlg.close();party(doc);
-  }
-  bind(dlg,"day",()=>count(false));bind(dlg,"reset",()=>count(true));
 }

@@ -52,3 +52,7 @@
 .hx-report ol{padding-left:22px;margin:4px 0}
 .hx-report button,.hx-config{width:100%;cursor:pointer}
 .hx-config{margin-bottom:8px;flex:0 0 auto}
+.hx-dialog [data-pace]{color:var(--hx-gold);font-weight:bold;font-variant-numeric:tabular-nums}
+.hx-dialog .hx-rider{display:grid;grid-template-columns:1fr 1fr;gap:7px;align-items:center;padding:10px;background:#191817;border:1px solid #554b41;border-radius:4px}
+.hx-dialog .hx-rider :is(select+select,p){grid-column:1/-1}
+.hx-dialog .hx-rider strong{overflow-wrap:anywhere}

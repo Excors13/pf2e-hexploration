@@ -46,7 +46,7 @@ try{
       clientCoordinatesFromCanvas(p){const {scale,pivot}=this.stage;return {x:640+(p.x-pivot.x)*scale.x,y:400+(p.y-pivot.y)*scale.x}},
       canvasCoordinatesFromClient(p){const {scale,pivot}=this.stage;return {x:pivot.x+(p.x-640)/scale.x,y:pivot.y+(p.y-400)/scale.x}}},
     game:{user:gm,users:{activeGM:gm},actors:Object.assign([actor],{get:()=>actor}),scenes:new Map([[scene.id,scene]]),
-      keybindings:{register:(m,k,v)=>window.toggle=v.onDown},
+      keybindings:{register:(m,k,v)=>window[k==="panel"?"toggle":"travel"]=v.onDown},
       settings:{register:(m,k,v)=>settings[k]=v.default,get:(m,k)=>settings[k],set:async(m,k,v)=>settings[k]=v}},
     messages:[],ChatMessage:{async create(p){messages.push(p);const el=document.createElement("article");
       document.querySelector("#chat").append(el);
@@ -140,23 +140,34 @@ try{
  assert.match(await page.locator(".hx-report").last().innerText(),/2 ◆/);
  await page.evaluate(()=>{
    const a=doc.actor;
-   a.hasCondition=s=>a.condition===s;a.increaseCondition=async s=>{a.condition=s};
    const b={type:"character",id:"b",name:"Талион",movement:{speeds:{land:{value:20}}},abilities:{con:{mod:3}}};
+   const horse={id:"horse",name:"Искра",type:"npc",movement:{speeds:{land:{value:40}}}};
+   const stolen={...horse,id:"enemy",name:"Чужой конь"};
+   const cart={id:"cart",name:"Повозка",type:"vehicle",system:{movement:{speeds:{drive:{value:25}}}}};
+   game.actors.push(b,horse,stolen,cart);
+   game.actors.get=id=>game.actors.find(a=>a.id===id);
+   for(const c of game.actors){
+     c.testUserPermission=u=>u.id==="pc"&&[a,horse,cart].includes(c);
+     c.items=new Map();
+     c.hasCondition=s=>c.condition===s;
+     c.increaseCondition=async slug=>{
+       c.condition=slug;
+       const item={id:c.id+"fat",slug,type:"condition",delete:async()=>{c.condition=null;c.items.clear()}};
+       c.items.set(item.id,item);return item;
+     };
+   }
+   player.setFlag=async(m,k,v)=>{
+     game.user=gm;
+     try{await fire("updateUser",player,{flags:{[m]:{[k]:v}}},{},player.id)}
+     finally{game.user=player}
+   };
    doc.actor={type:"party",members:[a,b]};
    toggle();
  });
  await click("party");
  assert.match(await text("dialog[open]"),/20 фут/);
- await page.check('[name=forced]');await submit();
+ await submit();
  assert.equal(await page.evaluate(()=>JSON.parse(trip.trip).profile.fallback),20);
- await click("party");await click("day");
- await page.waitForFunction(()=>JSON.parse(settings.private).march?.a===1);
- await page.click('dialog[open] [data-hx=day]');
- await page.waitForFunction(()=>doc.actor.members[0].condition==="fatigued");
- assert.equal(await page.evaluate(()=>JSON.parse(trip.trip).profile.forced),false);
- await page.click('dialog[open] [data-hx=reset]');
- await page.waitForFunction(()=>JSON.parse(settings.private).march.a===0);
- await page.click('dialog[open] [data-hx=close]');
  await click("close");
  await page.evaluate(async()=>{await move(840,"api");delete token._plannedMovement});
  assert.equal(await page.evaluate(()=>messages.length),2);
@@ -221,6 +232,74 @@ try{
  assert.match(await page.locator(".hx-report").last().innerText(),/36 миль · 3 ◆/);
  await page.evaluate(()=>move(840));
  assert.equal(await page.evaluate(()=>messages.length),9);
+ // Player chooses a personal mount. The other member walks at 20 ft.
+ await page.evaluate(()=>{game.user=player;return controls.tokens.tools["pf2e-hexploration-travel"].onChange()});
+ assert.equal(await page.locator(".hx-rider").count(),1);
+ await page.selectOption("[name=mode0]","mount");
+ assert.deepEqual(await page.locator("[name=carrier0] option").allTextContents(),["Искра · 40 фут."]);
+ await page.check("[name=forced]");await submit();
+ await page.waitForFunction(()=>JSON.parse(trip.trip).profile.rides?.a?.id==="horse");
+ await page.evaluate(()=>{game.user=gm});
+ await page.evaluate(()=>move(920));
+ assert.equal(await page.evaluate(()=>JSON.parse(settings.private).fractions.horse),30);
+ await page.evaluate(()=>move(1000));
+ assert.equal(await page.evaluate(()=>JSON.parse(settings.private).march.horse),1);
+ await page.evaluate(()=>move(1400));
+ assert.equal(await page.evaluate(()=>doc.x),1160);
+ assert.match(await page.locator(".hx-report").last().innerText(),/Искра · дней сверх лимита 1/);
+ assert.equal(await page.evaluate(()=>game.actors.get("horse").condition),"fatigued");
+ assert.ok(await page.evaluate(()=>!game.actors.get("a").condition&&!game.actors.get("b").condition));
+ assert.equal(await page.evaluate(()=>JSON.parse(trip.trip).profile.forced),false);
+ await page.evaluate(()=>{game.user=player;travel()});
+ await page.check("[name=forced]");await submit();
+ await page.waitForFunction(()=>JSON.parse(trip.trip).profile.forced);
+ await page.evaluate(()=>{game.user=gm;return move(1560)});
+ assert.equal(await page.evaluate(()=>doc.x),1320);
+ assert.match(await page.locator(".hx-report").last().innerText(),/Искра · дней сверх лимита 2/);
+ await page.evaluate(()=>travel());await click("rest");
+ await page.waitForFunction(()=>!game.actors.get("horse").condition);
+ await page.evaluate(()=>{game.user=player;travel()});
+ await page.selectOption("[name=mode0]","wagon");
+ await page.check("[name=forced]");await submit();
+ await page.waitForFunction(()=>JSON.parse(trip.trip).profile.rides.a.id==="cart");
+ await page.evaluate(()=>{game.user=gm;return move(2120)});
+ assert.equal(await page.evaluate(()=>doc.x),1960);
+ assert.equal(await page.evaluate(()=>game.actors.get("b").condition),"fatigued");
+ assert.equal(await page.evaluate(()=>JSON.parse(settings.private).march.a),0);
+ await page.locator("[data-hx=correct]").last().click();await page.fill('[name=amount]',"0");await submit();
+ assert.ok(await page.evaluate(()=>!game.actors.get("b").condition));
+ assert.equal(await page.evaluate(()=>doc.x),1320);
+ await page.evaluate(async()=>{
+   const {changeProfile}=await import("/scripts/journey.js");
+   for(const [member,id] of [["a","enemy"],["b","horse"]]){
+     let denied=false;
+     try{changeProfile(doc,player,{changes:[{member,mode:"mount",id}]})}catch{denied=true}
+     if(!denied)throw Error("Ownership check failed");
+   }
+   const data=JSON.parse(flags.map);
+   data.tiles["4,21"]="mountain";data.tiles["4,22"]="mountain";
+   flags.map=JSON.stringify(data);
+   game.user=player;travel();
+ });
+ await page.check("[name=forced]");await submit();
+ await page.waitForFunction(()=>JSON.parse(trip.trip).profile.forced);
+ const veto=await page.evaluate(async()=>{
+   const origin={x:doc.x,y:doc.y};
+   doc.move=async(path,op)=>{
+     window.sent=path;
+     game.user=gm;
+     const destination=path.at(-1);doc.x=destination.x;
+     await fire("moveToken",doc,{origin,destination,method:op.method,passed:{waypoints:path}},op,player);
+   };
+   return (await fire("preMoveToken",doc,{origin,destination:{x:2200,y:248},method:"dragging"},{})).includes(false);
+ });
+ assert.equal(veto,true);
+ await page.waitForFunction(()=>JSON.parse(trip.trip).state.partial?.done===2);
+ assert.equal(await page.evaluate(()=>sent.at(-1).x),1720);
+ assert.equal(await page.evaluate(()=>JSON.parse(trip.trip).state.partial.total),3);
+ assert.match(await page.locator(".hx-report").last().innerText(),/8 ◆/);
+ await page.evaluate(()=>move(1800));
+ assert.match(await page.locator(".hx-report").last().innerText(),/2 ◆/);
  await page.evaluate(()=>fire("canvasTearDown"));
  assert.deepEqual(faults,[]);
  console.log("Browser simulation OK: pan, river, bridge, road, plans, Ctrl ruler, drag, hidden report, correction, march, grouped and interrupted moves");

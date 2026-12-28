@@ -1,14 +1,23 @@
 import {copy,key,cell,offset,center,xy,asPoint,edge,line,calculate,pace,span,hours,field} from "./core.js";
 import {draftFor,saveMap,exportMap,lookup,readTrip,uid,notify,readMap,actualState} from "./store.js";
 import {dialog,button,opt,row,input,num,bind,inspect,editZone,note,party} from "./forms.js";
+import {travelMenu} from "./journey.js";
+import {marchPlan,marchStart} from "./march.js";
 
 export function summary(result){
   if(result.status!=="ok")return "Пешего прохода нет · гекс "+(result.at+1);
-  return result.miles+" миль · "+result.activities+" ◆ · "+span(result.time);
+  return result.miles+" миль · "+result.activities+" ◆ · "+span(result.time)+
+    (result.haltAfter?" · остановка через "+result.haltAfter+" ◆":"");
 }
 export function estimate(doc,ids,data=readMap(doc.parent),grid=canvas.grid){
   const trip=readTrip(doc),movement=pace(doc.actor,trip.profile,lookup);
-  return calculate(grid,data,ids,movement,actualState(doc,trip));
+  const result=calculate(grid,data,ids,movement,actualState(doc,trip));
+  if(movement.forced&&result.time){
+    const start=game.user.isGM?marchStart(doc,trip.profile):Object.values(trip.exertion||{}).filter(Boolean);
+    const plan=marchPlan(start,result.activities,result.time.perDay);
+    if(plan.stops.length)result.haltAfter=plan.used;
+  }
+  return result;
 }
 const tools=[
   ["paint","Кисть","paint-brush"],["erase","Ластик","eraser"],["sample","Пипетка","eye-dropper"],
@@ -58,7 +67,8 @@ export class Panel {
     this.ui=document.createElement("aside");this.ui.className="hx-ui hx-panel";
     document.body.append(this.overlay,this.ui);
     this.ui.innerHTML=`<header><strong>Гекследование</strong>${button("close","Закрыть","xmark")}</header>
-      <section><div class="hx-buttons">${button("plan","Маршрут","route")}${button("party","Отряд","users")}</div>
+      <section><div class="hx-buttons">${button("plan","Маршрут","route")}${button("travel","Путешествие","horse")}</div>
+      ${game.user.isGM?button("party","Отряд · настройки ведущего","users"):""}
       ${game.user.isGM?`<div class="hx-buttons">${tools.map(t=>button(...t)).join("")}</div>
       <div class="hx-terrain"><i></i><select aria-label="Местность"></select></div>
       <div data-zone>${row('<select aria-label="Особое условие"></select>',button("newzone","+"),button("editzone","Изменить"))}</div>
@@ -90,6 +100,7 @@ export class Panel {
     };
     bind(this.ui,"close",()=>this.close());
     bind(this.ui,"party",()=>party(this.token()));
+    bind(this.ui,"travel",()=>travelMenu(this.token()));
     bind(this.ui,"plan",()=>this.select("plan"));
     if(game.user.isGM)this.setupGM();
     this.select(game.user.isGM?"paint":"plan");

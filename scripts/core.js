@@ -79,6 +79,10 @@ export function routeOf(grid,points){
 }
 
 export function speedOf(actor,type="land"){
+  if(actor?.type==="vehicle"&&type==="land"){
+    const drive=actor.movement?.speeds?.drive??actor.system?.movement?.speeds?.drive;
+    return Number(drive?.value)||parseInt(actor.system?.details?.speed,10)||0;
+  }
   const old=actor?.system?.attributes?.speed;
   const legacy=type==="land"?old:old?.otherSpeeds?.find(s=>s.type===type);
   return Number(actor?.movement?.speeds?.[type]?.value??actor?.system?.movement?.speeds?.[type]?.value??
@@ -90,13 +94,29 @@ export function roster(actor,profile={},lookup=()=>null){
   const extras=(profile.extra??[]).map(lookup).filter(Boolean);
   return [...new Map([...group,...extras].filter(a=>a&&!(profile.exclude??[]).includes(a.id)).map(a=>[a.id,a])).values()];
 }
+export function travelers(actor,p={},lookup=()=>null){
+  const members=roster(actor,p,lookup);
+  const seats=members.map(member=>{
+    const ride=p.rides?.[member.id];
+    const id=ride?.id??(p.mode==="mount"?p.mount:null);
+    const carrier=id&&lookup(id);
+    const mode=ride?.mode||p.mode||"land";
+    const passenger=mode==="wagon"||mode==="boat";
+    const speed=id?speedOf(carrier)||Number(ride?.speed):speedOf(member,mode==="fly"?"fly":"land");
+    const walker=passenger?null:mode==="mount"&&id?carrier:member;
+    return {member,mode,carrier,speed,walker};
+  });
+  const carriers=new Set(seats.flatMap(s=>s.carrier?[s.carrier.id]:[]));
+  return seats.filter(s=>!carriers.has(s.member.id));
+}
 export function pace(actor,p={},lookup){
-  const members=roster(actor,p,lookup), mode=p.mode||"land";
-  let speed=p.speed>0?Number(p.speed):Math.min(...members.map(a=>speedOf(a,mode==="fly"?"fly":"land")));
+  const seats=travelers(actor,p,lookup);
+  const mode=seats.length&&seats.every(s=>s.mode===seats[0].mode)?seats[0].mode:"land";
+  let speed=p.speed>0?Number(p.speed):Math.min(...seats.map(s=>s.speed));
   if(mode==="mount"&&p.mount&&!p.speed)speed=speedOf(lookup?.(p.mount));
   if(!Number.isFinite(speed)||speed<=0)speed=Number(p.fallback)||0;
   if(!speed)throw Error("Задайте скорость в настройках отряда");
-  return {speed,mode,forced:Boolean(p.forced)&&!members.some(tired),upstream:p.upstream||1};
+  return {speed,mode,forced:Boolean(p.forced),upstream:p.upstream||1};
 }
 export const tired=a=>Boolean(a.hasCondition?.("fatigued"));
 export const limit=a=>Math.max(1,Number(a.abilities?.con?.mod??a.system?.abilities?.con?.mod)||0);

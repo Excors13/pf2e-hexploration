@@ -1,8 +1,9 @@
-import {ID,cell,hexagonal,hours,routeOf} from "./core.js";
-import {enabled,notify,registerSettings,safely,uid} from "./store.js";
+import {ID,cell,center,hexagonal,hours,progressAt,routeOf} from "./core.js";
+import {enabled,notify,readTrip,registerSettings,safely,uid} from "./store.js";
 import {sceneSettings} from "./forms.js";
 import {Panel,estimate,summary} from "./editor.js";
 import {movement,pathFor,renderReport} from "./reports.js";
+import {travelMenu,registerTravel} from "./journey.js";
 
 let panel,tip,drag,frame,releaseCheck,ctrlSession,submitted,alt=false;
 const ctrlTag=()=>ctrlSession??=uid();
@@ -20,6 +21,12 @@ function toggle(){
 
 Hooks.once("init",()=>{
   registerSettings();
+  registerTravel();
+  game.keybindings.register(ID,"travel",{name:"Путешествие · транспорт и марш",
+    editable:[{key:"KeyV",modifiers:["Shift"]}],onDown:()=>{
+      if(!canvas.ready||!enabled(canvas.scene))return false;
+      safely(()=>travelMenu())();return true;
+    }});
   game.keybindings.register(ID,"panel",{name:"Гекследование · открыть или закрыть",
     editable:[{key:"KeyH",modifiers:["Shift"]}],onDown:()=>{
       if(!canvas.ready||!(enabled(canvas.scene)||game.user.isGM&&hexagonal(canvas.scene)))return false;
@@ -41,9 +48,11 @@ Hooks.on("getSceneControlButtons",controls=>{
   const tools=controls.tokens?.tools;
   if(tools)tools[ID]={name:ID,title:"Гекследование · Shift + H",icon:"fa-solid fa-map-location-dot",
     order:Object.keys(tools).length,button:true,visible:true,onChange:safely(toggle)};
+  if(tools)tools[ID+"-travel"]={name:ID+"-travel",title:"Путешествие · транспорт и марш · Shift + V",icon:"fa-solid fa-horse",
+    order:Object.keys(tools).length,button:true,visible:true,onChange:safely(()=>travelMenu())};
 });
 function visibility(){
-  for(const el of document.querySelectorAll('[data-tool="'+ID+'"],[data-action="'+ID+'"],#scene-controls [name="'+ID+'"]')){
+  for(const id of [ID,ID+"-travel"])for(const el of document.querySelectorAll('[data-tool="'+id+'"],[data-action="'+id+'"],#scene-controls [name="'+id+'"]')){
     const target=el.closest("li")??el;
     target.classList.toggle("hx-hidden",!enabled(canvas.scene));
   }
@@ -188,6 +197,41 @@ Hooks.on("preMoveToken",(doc,m,op)=>{
     }else submitted=null;
   }
   if(tag)op.hexplorationRoute=tag;
+});
+// A pre-movement path is read-only. Re-submit the shorter part as the same
+// user, retaining Foundry's own movement checks. The GM verifies the result
+// again with hidden terrain and the actual movement in reports.js.
+Hooks.on("preMoveToken",(doc,m,op)=>{
+  if(!["dragging","keyboard"].includes(m.method)||!m.origin||!m.destination||
+    doc.parent!==canvas.scene||!enabled(doc.parent)||op?.hexplorationClip||
+    !readTrip(doc).profile?.forced||game.user.isGM&&(alt||ignored.has(doc)))return;
+  if(!game.users.activeGM){
+    notify("Для учёта форсированного марша нужен ведущий в игре.","warn");return false;
+  }
+  if(!doc.move||m.chain?.length||m.pending?.waypoints?.length)return;
+  const positions=[m.origin,...(m.passed?.waypoints||[]),m.destination];
+  if(positions.some(p=>p.teleport||p.elevation!=null&&p.elevation!==doc.elevation))return;
+  const ids=pathFor(doc,canvas.grid,positions);
+  if(ids.length<3)return;
+  const result=estimate(doc,ids);
+  if(!result.haltAfter||result.haltAfter>=result.activities)return;
+  const {index}=progressAt(result.steps,result.haltAfter,readTrip(doc).state||{});
+  if(index<1||index===ids.length-1)return;
+  const prefix=ids.slice(0,index+1);
+  // A shorter path can stay on a different bank. Leave such cases to the
+  // authoritative stop, so that a river crossing isn't charged twice.
+  if(estimate(doc,prefix).haltAfter!==result.haltAfter)return;
+  const base=doc.getCenterPoint(m.origin);
+  const path=prefix.slice(1).map(id=>{
+    const c=center(canvas.grid,id);
+    return {x:Math.round(m.origin.x+c.x-base.x),y:Math.round(m.origin.y+c.y-base.y)};
+  });
+  const options={method:m.method,hexplorationClip:true,hexplorationRoute:op?.hexplorationRoute};
+  setTimeout(safely(async()=>{
+    if(canvas.scene!==doc.parent||doc.x!==m.origin.x||doc.y!==m.origin.y)return;
+    await doc.move(path,options);
+  }),0);
+  return false;
 });
 Hooks.on("moveToken",safely((doc,m,op,user)=>{
   const skip=user?.id===game.user.id&&game.user.isGM&&(ignored.delete(doc)||alt);
